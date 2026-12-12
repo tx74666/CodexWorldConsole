@@ -2,15 +2,17 @@
 
 Codex World is a local world-event and markets console for Windows.
 
-## What's new in 0.4.0 / 本次升级
+## What's new in 1.0.0 / 本次升级
 
-- Find market assets by name or ticker, save favorites locally, and keep favorites at the top of the list.
+- Open the compact market search to find assets by name or ticker, including assets outside the top 50. Chinese input stays active during market refreshes, and typing updates only the result list.
+- Select a market row without moving the list. Double-click a row to open its source page when available.
 - News reports distinguish the last successful fetch from the time a cached response was served, including partial source failures and offline data.
 - Automatic refresh prioritizes the active view and reduces background requests while the window is hidden.
 - Temperature readings consistently use `°C` in city cards, map labels, and weather details.
 - Selecting or copying text inside the translation panel no longer triggers another translation.
 
-- 行情支持名称和代码搜索、自选收藏及置顶，自选保存在本机。
+- 展开行情搜索即可按名称或代码查找，也能找到前 50 名以外的资产。后台刷新期间可以继续用中文输入法组字，输入时只更新结果列表。
+- 单击行情条目时保留列表滚动位置，有来源网页的条目可双击打开。
 - 新闻显示真实的成功更新时间，区分缓存数据、部分数据源失败和离线状态。
 - 自动刷新优先处理当前页面，窗口隐藏时减少后台请求。
 - 城市卡片、地图和天气详情统一使用带小圆圈的 `°C`。

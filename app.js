@@ -4773,6 +4773,8 @@ function loadViewState() {
 }
 
 function saveViewState() {
+  // Keep the 0.4 watchlist available to older installs using the same browser profile.
+  const { marketFavoriteIds, marketFavoritesOnly } = loadViewState();
   writeStorageJson(viewStateStorageKey, {
     mapMode,
     selectedEventId,
@@ -4787,7 +4789,9 @@ function saveViewState() {
     cityPhotoRangeMinutes,
     earningFilters,
     includeMetals: marketGroupFilters.metals,
-    includeCrypto: marketGroupFilters.crypto
+    includeCrypto: marketGroupFilters.crypto,
+    marketFavoriteIds,
+    marketFavoritesOnly
   });
 }
 
@@ -6748,24 +6752,22 @@ function setMarketGroupFilter(group, enabled) {
 function createMarketFilterToggle(group, labelKey) {
   const button = document.createElement("button");
   button.type = "button";
-  button.className = `market-filter-toggle ${marketGroupFilters[group] ? "active" : ""}`;
+  button.className = "market-filter-toggle";
   button.dataset.marketGroupFilter = group;
-  button.textContent = t(labelKey);
-  button.setAttribute("aria-pressed", marketGroupFilters[group] ? "true" : "false");
+  button.dataset.label = labelKey;
   button.addEventListener("click", () => setMarketGroupFilter(group, !marketGroupFilters[group]));
   return button;
 }
 
-function marketNavigationAssets() {
+function marketNavigationAssets(ranked = rankedVisibleMarketAssets()) {
   const query = marketSearchQuery.trim().toLocaleLowerCase();
-  const ranked = rankedVisibleMarketAssets().filter(asset => {
-    if (!query) return true;
-    return [asset.id, asset.symbol, asset.name, asset.zhName, marketName(asset),
+  if (query) {
+    return ranked.filter(asset => [
+      asset.id, asset.symbol, asset.name, asset.zhName, marketName(asset),
       assetZhNamesBySymbol[String(asset.symbol || "").toUpperCase()],
-      assetZhNamesByName[String(asset.name || "").toLowerCase()]]
-      .some(value => String(value || "").toLocaleLowerCase().includes(query));
-  });
-  if (query) return ranked;
+      assetZhNamesByName[String(asset.name || "").toLowerCase()]
+    ].some(value => String(value || "").toLocaleLowerCase().includes(query)));
+  }
   const topAssets = ranked.slice(0, 50);
   const selected = ranked.find(asset => asset.id === selectedMarketId);
   if (!selected || topAssets.some(asset => asset.id === selected.id)) {
@@ -6780,6 +6782,13 @@ function resetMarketListScroll() {
   if (list) list.scrollTop = 0;
 }
 
+function setMarketSearchQuery(query) {
+  if (marketSearchQuery === query) return;
+  marketSearchQuery = query;
+  resetMarketListScroll();
+  renderMarketSidebar();
+}
+
 function createMarketSearchControls() {
   const controls = document.createElement("div");
   controls.className = "market-search-controls";
@@ -6787,43 +6796,37 @@ function createMarketSearchControls() {
   toggle.type = "button";
   toggle.id = "marketSearchToggle";
   toggle.className = "market-filter-toggle market-search-toggle";
-  toggle.title = t("marketSearch");
-  toggle.setAttribute("aria-label", t("marketSearch"));
-  toggle.setAttribute("aria-expanded", String(marketSearchOpen));
   toggle.setAttribute("aria-controls", "marketAssetSearch");
   toggle.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m15.5 15.5 5 5"/></svg>';
-  toggle.addEventListener("click", () => {
-    marketSearchOpen = !marketSearchOpen;
-    if (!marketSearchOpen) {
-      marketSearchQuery = "";
-      resetMarketListScroll();
-    }
-    renderMarketBoard();
-    els.marketBoard.querySelector(marketSearchOpen ? "#marketAssetSearch" : "#marketSearchToggle")?.focus();
-  });
   controls.appendChild(toggle);
   const search = document.createElement("input");
   search.type = "search";
   search.id = "marketAssetSearch";
-  search.placeholder = t("marketSearch");
-  search.setAttribute("aria-label", t("marketSearch"));
   search.autocomplete = "off";
   search.value = marketSearchQuery;
-  search.hidden = !marketSearchOpen;
+  const setOpen = open => {
+    marketSearchOpen = open;
+    if (!open) {
+      search.value = "";
+      marketSearchQuery = "";
+      resetMarketListScroll();
+    }
+    renderMarketSidebar();
+    (open ? search : toggle).focus({ preventScroll: true });
+  };
+  toggle.addEventListener("click", () => setOpen(!marketSearchOpen));
   search.addEventListener("keydown", event => {
     if (event.key !== "Escape") return;
-    event.preventDefault();
     event.stopPropagation();
-    marketSearchOpen = false;
-    marketSearchQuery = "";
-    resetMarketListScroll();
-    renderMarketBoard();
-    els.marketBoard.querySelector("#marketSearchToggle")?.focus();
+    if (event.isComposing) return;
+    event.preventDefault();
+    setOpen(false);
   });
-  search.addEventListener("input", () => {
-    marketSearchQuery = search.value;
-    resetMarketListScroll();
-    renderMarketBoard();
+  search.addEventListener("compositionend", () => {
+    if (marketSearchOpen) setMarketSearchQuery(search.value);
+  });
+  search.addEventListener("input", event => {
+    if (marketSearchOpen && !event.isComposing) setMarketSearchQuery(search.value);
   });
   controls.appendChild(search);
   return controls;
@@ -7028,19 +7031,12 @@ function keepMarketRowInView(list, row, direction = 0) {
 
 function renderMarketBoard() {
   if (!els.marketBoard) return;
-  const searchFocused = document.activeElement?.id === "marketAssetSearch";
-  const searchSelection = searchFocused ? [document.activeElement.selectionStart, document.activeElement.selectionEnd] : null;
-  const previousLeaders = els.marketBoard.querySelector(".market-leaders");
-  const previousLeadersScrollTop = previousLeaders ? previousLeaders.scrollTop : marketLeadersScrollTop;
-  const navigationAssets = marketNavigationAssets();
-  const displayRanks = new Map(rankedVisibleMarketAssets().map((asset, index) => [asset.id, index + 1]));
   const active = visibleMarketAssetById(selectedMarketId);
   if (!active) {
     renderNoMarketBoard();
     return;
   }
   selectedMarketId = active.id;
-  const activeIndex = Math.max(0, navigationAssets.findIndex(asset => asset.id === active.id));
 
   els.marketBoard.querySelector(".market-empty")?.remove();
   const main = document.createElement("section");
@@ -7092,14 +7088,16 @@ function renderMarketBoard() {
   const previousMain = els.marketBoard.querySelector(".market-main");
   if (previousMain) previousMain.replaceWith(main);
   else els.marketBoard.prepend(main);
+  renderMarketSidebar();
+}
 
-  const side = els.marketBoard.querySelector(".market-side") || document.createElement("aside");
+function createMarketSidebar() {
+  const side = document.createElement("aside");
   side.className = "market-side";
   const sideHead = document.createElement("div");
   sideHead.className = "market-side-head";
   const sideTitle = document.createElement("div");
   sideTitle.className = "market-section-title";
-  sideTitle.textContent = t("allAssetsMap");
   sideHead.appendChild(sideTitle);
   const filters = document.createElement("div");
   filters.className = "market-filter-toggles";
@@ -7107,15 +7105,38 @@ function renderMarketBoard() {
   filters.appendChild(createMarketFilterToggle("crypto", "includeCrypto"));
   filters.appendChild(createMarketSearchControls());
   sideHead.appendChild(filters);
-  const previousSideHead = side.querySelector(".market-side-head");
-  if (previousSideHead) previousSideHead.replaceWith(sideHead);
-  else side.prepend(sideHead);
+  side.appendChild(sideHead);
+  els.marketBoard.appendChild(side);
+  return side;
+}
 
+function renderMarketSidebar() {
+  // Keep the search input mounted while quotes refresh so IME composition can continue.
+  const side = els.marketBoard.querySelector(".market-side") || createMarketSidebar();
+  const search = side.querySelector("#marketAssetSearch");
+  const toggle = side.querySelector("#marketSearchToggle");
+  const searchLabel = t("marketSearch");
+  search.placeholder = searchLabel;
+  search.setAttribute("aria-label", searchLabel);
+  search.hidden = !marketSearchOpen;
+  toggle.title = searchLabel;
+  toggle.setAttribute("aria-label", searchLabel);
+  toggle.setAttribute("aria-expanded", String(marketSearchOpen));
+  side.querySelector(".market-section-title").textContent = t("allAssetsMap");
+  for (const button of side.querySelectorAll("[data-market-group-filter]")) {
+    const enabled = marketGroupFilters[button.dataset.marketGroupFilter];
+    button.classList.toggle("active", enabled);
+    button.setAttribute("aria-pressed", String(enabled));
+    button.textContent = t(button.dataset.label);
+  }
+
+  const previousLeaders = side.querySelector(".market-leaders");
+  const previousLeadersScrollTop = previousLeaders ? previousLeaders.scrollTop : marketLeadersScrollTop;
+  const ranked = rankedVisibleMarketAssets();
+  const navigationAssets = marketNavigationAssets(ranked);
+  const displayRanks = new Map(ranked.map((asset, index) => [asset.id, index + 1]));
   let leaders = document.createElement("div");
   leaders.className = "market-leaders";
-  leaders.addEventListener("scroll", () => {
-    marketLeadersScrollTop = leaders.scrollTop;
-  }, { passive: true });
   navigationAssets
     .forEach((asset, index) => {
       const row = document.createElement("div");
@@ -7191,11 +7212,9 @@ function renderMarketBoard() {
     reset.className = "market-filter-toggle";
     reset.textContent = t("marketClearFilters");
     reset.addEventListener("click", () => {
-      marketSearchQuery = "";
-      resetMarketListScroll();
-      saveViewState();
-      renderMarketBoard();
-      els.marketBoard.querySelector("#marketAssetSearch")?.focus();
+      search.value = "";
+      setMarketSearchQuery("");
+      search.focus({ preventScroll: true });
     });
     empty.appendChild(reset);
     leaders.appendChild(empty);
@@ -7220,39 +7239,25 @@ function renderMarketBoard() {
     }
     leaders = previousLeaders;
   } else {
+    leaders.addEventListener("scroll", () => {
+      marketLeadersScrollTop = leaders.scrollTop;
+    }, { passive: true });
     side.appendChild(leaders);
   }
-  if (!side.isConnected) els.marketBoard.appendChild(side);
   updateMarketLeadersEndPadding(leaders);
   leaders.scrollTop = Math.min(previousLeadersScrollTop, Math.max(0, leaders.scrollHeight - leaders.clientHeight));
   const pendingAssetId = marketPendingFocusAssetId;
   const pendingDirection = marketPendingFocusDirection;
   marketPendingFocusAssetId = "";
   marketPendingFocusDirection = 0;
-  const restoreKeyboardFocus = () => {
-    const targetAssetId = pendingAssetId || (!previousLeaders ? active.id : "");
-    if (targetAssetId) {
-      const row = Array.from(leaders.querySelectorAll(".market-leader-row"))
-        .find(item => item.dataset.assetId === targetAssetId);
-      if (!row) return;
-      if (pendingAssetId) {
-        try {
-          row.focus({ preventScroll: true });
-        } catch {
-          row.focus();
-        }
-      }
-      keepMarketRowInView(leaders, row, pendingDirection);
-      marketLeadersScrollTop = leaders.scrollTop;
-      return;
-    }
-  };
-  restoreKeyboardFocus();
-  if (searchFocused) {
-    const search = els.marketBoard.querySelector("#marketAssetSearch");
-    search?.focus({ preventScroll: true });
-    if (search && searchSelection.every(Number.isInteger)) search.setSelectionRange(...searchSelection);
-  }
+  const targetAssetId = pendingAssetId || (!previousLeaders ? selectedMarketId : "");
+  if (!targetAssetId) return;
+  const row = Array.from(leaders.querySelectorAll(".market-leader-row"))
+    .find(item => item.dataset.assetId === targetAssetId);
+  if (!row) return;
+  if (pendingAssetId) row.focus({ preventScroll: true });
+  keepMarketRowInView(leaders, row, pendingDirection);
+  marketLeadersScrollTop = leaders.scrollTop;
 }
 
 function renderNoMarketBoard() {

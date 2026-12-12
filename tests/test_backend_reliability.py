@@ -90,6 +90,48 @@ class BackendReliabilityTests(unittest.TestCase):
         self.assertNotIn("history", summary["currencies"]["quotes"][0])
         self.assertIn("history", payload["currencies"]["quotes"][0])
 
+    def test_market_provider_table_keeps_exact_tickers_and_values_across_pages(self):
+        responsive_row = """
+            <tr>
+                <td class="rank-td td-right" data-sort="2">2</td>
+                <td><a href="/apple/marketcap/">
+                    <div class="company-name">Apple</div>
+                    <div class="company-code"><span class="rank">2</span>AAPL</div>
+                </a></td>
+                <td class="td-right" data-sort="4921323159552">$4.921 T</td>
+                <td data-sort="33865" class="td-right price-td">
+                    <div class="price-1d"><span>-0.81%</span></div>
+                    <div class="price">$338.65</div>
+                </td>
+                <td class="rh-sm" data-sort="-81"><span>0.81%</span></td>
+            </tr>
+        """
+        etf_row = (responsive_row.replace('<tr>', '<tr class="etf-outliner">')
+                   .replace('Apple', 'Sample Fund').replace('AAPL', 'SAMPLE'))
+        legacy_row = """
+            <tr>
+                <td class="rank-td" data-sort="101">101</td>
+                <td><div class="company-name">Legacy Company</div><div class="company-code">LEG</div></td>
+                <td class="td-right" data-sort="">$12.5 B</td>
+                <td class="td-right" data-sort="5287">$52.87</td>
+                <td data-sort="120" class="rh-sm">1.20%</td>
+            </tr>
+        """
+        with mock.patch.object(world_console, "fetch_url", side_effect=[
+            (etf_row + responsive_row).encode(), legacy_row.encode(), b"<table></table>",
+        ]) as fetch:
+            assets = world_console.fetch_all_assets_marketcap(limit=3)
+        self.assertEqual([call.args[0] for call in fetch.call_args_list], [
+            world_console.ALL_ASSETS_URL,
+            f"{world_console.ALL_ASSETS_URL}?page=2",
+            f"{world_console.ALL_ASSETS_URL}?page=3",
+        ])
+        self.assertEqual([asset["name"] for asset in assets], ["Apple", "Legacy Company"])
+        self.assertEqual(
+            [(asset["id"], asset["rank"], asset["value"], asset["marketCap"], asset["changePct"]) for asset in assets],
+            [("aapl", 2, 338.65, 4921323159552, -0.81), ("leg", 101, 52.87, 12500000000, 1.2)],
+        )
+
     def test_currency_quote_merge_preserves_and_extends_cached_history(self):
         cached = {
             "code": "CNY",

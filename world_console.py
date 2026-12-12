@@ -3562,7 +3562,7 @@ def asset_group_from_row(row, name, symbol):
         return "crypto"
     if "precious-metals-outliner" in row_class or upper_symbol in {"GOLD", "SILVER", "PLAT", "PALLAD"}:
         return "metals"
-    if is_etf_name(name, symbol):
+    if "etf-outliner" in row_class or is_etf_name(name, symbol):
         return "etfs"
     return "companies"
 
@@ -3630,6 +3630,47 @@ def company_history_url(value):
     return parsed.path
 
 
+def market_table_symbol(markup):
+    # The provider repeats the rank inside the ticker on narrow screens.
+    markup = re.sub(r'<span\s+class="rank"[^>]*>.*?</span>', "", markup, flags=re.I | re.S)
+    return strip_markup(markup)
+
+
+def market_table_quote(row):
+    value_cells = []
+    change_pct = None
+    for attributes, content in re.findall(r"<td\b([^>]*)>(.*?)</td>", row, re.I | re.S):
+        class_match = re.search(r'\sclass="([^"]*)"', attributes, re.I)
+        if not class_match:
+            continue
+        classes = class_match.group(1).lower().split()
+        sort_match = re.search(r'\sdata-sort="([^"]*)"', attributes, re.I)
+        sort_value = sort_match.group(1) if sort_match else ""
+        if "td-right" in classes and "rank-td" not in classes and sort_match:
+            value_cells.append((sort_value, content))
+        if "rh-sm" in classes:
+            change_match = re.search(r"([-+−]?\d+(?:\.\d+)?)\s*%", strip_markup(content))
+            if change_match:
+                change_pct = float(change_match.group(1).replace("−", "-"))
+                if (finite_number(sort_value) or 0) < 0:
+                    change_pct = -abs(change_pct)
+
+    if len(value_cells) < 2:
+        return None, None, change_pct
+
+    cap_sort, cap_markup = value_cells[0]
+    _, price_markup = value_cells[1]
+    market_cap = finite_number(cap_sort)
+    if market_cap is None:
+        market_cap = parse_money_text(cap_markup)
+
+    # The price cell may also carry a second copy of the daily change.
+    price_match = re.search(r'<div\s+class="price"[^>]*>(.*?)</div>', price_markup, re.I | re.S)
+    if price_match:
+        price_markup = price_match.group(1)
+    return market_cap, parse_money_text(price_markup), change_pct
+
+
 def parse_companies_marketcap(html_text, limit=24):
     rows = re.findall(r"<tr\b[^>]*>(.*?)</tr>", html_text or "", re.I | re.S)
     assets = []
@@ -3644,22 +3685,8 @@ def parse_companies_marketcap(html_text, limit=24):
             continue
 
         name = strip_markup(name_match.group(1))
-        symbol = strip_markup(code_match.group(1))
-        cells = re.findall(r'<td class="td-right" data-sort="([^"]*)">(.*?)</td>', row, re.I | re.S)
-        if len(cells) < 2:
-            continue
-
-        market_cap = finite_number(float(cells[0][0])) if re.match(r"^-?\d+(?:\.\d+)?$", cells[0][0]) else parse_money_text(cells[0][1])
-        price = parse_money_text(cells[1][1])
-        change_match = re.search(
-            r'<td data-sort="(-?\d+(?:\.\d+)?)" class="rh-sm">.*?([0-9]+(?:\.[0-9]+)?)%',
-            row,
-            re.I | re.S,
-        )
-        change_pct = None
-        if change_match:
-            sign = -1 if float(change_match.group(1)) < 0 else 1
-            change_pct = sign * float(change_match.group(2))
+        symbol = market_table_symbol(code_match.group(1))
+        market_cap, price, change_pct = market_table_quote(row)
 
         country_match = re.search(r'<span class="responsive-hidden">(.*?)</span>', row, re.I | re.S)
         country = strip_markup(country_match.group(1)) if country_match else ""
@@ -3708,30 +3735,12 @@ def parse_all_assets_marketcap(html_text, limit=MARKET_FETCH_LIMIT):
             continue
 
         name = strip_markup(name_match.group(1))
-        symbol = strip_markup(code_match.group(1))
+        symbol = market_table_symbol(code_match.group(1))
         group = asset_group_from_row(row, name, symbol)
         if group == "etfs":
             continue
 
-        cells = re.findall(r'<td class="td-right" data-sort="([^"]*)">(.*?)</td>', row, re.I | re.S)
-        if len(cells) < 2:
-            continue
-
-        market_cap = finite_number(float(cells[0][0])) if re.match(r"^-?\d+(?:\.\d+)?$", cells[0][0]) else parse_money_text(cells[0][1])
-        price = parse_money_text(cells[1][1])
-        change_match = re.search(
-            r'<td[^>]*class="rh-sm"[^>]*data-sort="(-?\d+(?:\.\d+)?)"[^>]*>.*?([0-9]+(?:\.[0-9]+)?)%',
-            row,
-            re.I | re.S,
-        ) or re.search(
-            r'<td[^>]*data-sort="(-?\d+(?:\.\d+)?)"[^>]*class="rh-sm"[^>]*>.*?([0-9]+(?:\.[0-9]+)?)%',
-            row,
-            re.I | re.S,
-        )
-        change_pct = None
-        if change_match:
-            sign = -1 if float(change_match.group(1)) < 0 else 1
-            change_pct = sign * float(change_match.group(2))
+        market_cap, price, change_pct = market_table_quote(row)
 
         country_match = re.search(r'<span class="responsive-hidden">(.*?)</span>', row, re.I | re.S)
         country = strip_markup(country_match.group(1)) if country_match else ""
@@ -3784,7 +3793,7 @@ def fetch_all_assets_marketcap(limit=MARKET_FETCH_LIMIT):
     assets = []
     seen = set()
     for page in range(1, 5):
-        url = ALL_ASSETS_URL if page == 1 else f"{ALL_ASSETS_URL}page/{page}/"
+        url = ALL_ASSETS_URL if page == 1 else f"{ALL_ASSETS_URL}?page={page}"
         try:
             html_text = fetch_url(url, timeout=10).decode("utf-8", errors="ignore")
         except Exception:

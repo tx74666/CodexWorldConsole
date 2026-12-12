@@ -803,6 +803,10 @@ try {
   await page.evaluate(() => {
     localStorage.clear();
     sessionStorage.clear();
+    localStorage.setItem("worldConsole.viewState.v1", JSON.stringify({
+      marketFavoriteIds: ["aapl", "btc"],
+      marketFavoritesOnly: true
+    }));
   });
   await page.reload({ waitUntil: "domcontentloaded" });
   await page.locator('[data-map-mode="markets"]').click();
@@ -817,6 +821,10 @@ try {
   }, { timeout: 5_000 });
   await secondRow.click();
   await secondHistoryRequest;
+  const savedUpgradeState = await page.evaluate(() => JSON.parse(localStorage.getItem("worldConsole.viewState.v1")));
+  assert(savedUpgradeState.selectedMarketId === secondAssetId
+    && JSON.stringify(savedUpgradeState.marketFavoriteIds) === JSON.stringify(["aapl", "btc"])
+    && savedUpgradeState.marketFavoritesOnly === true, "saving market selection erased 0.4 watchlist preferences");
   await page.locator(`.market-leader-row[data-asset-id="${initialAssetId}"]`).click();
   assert(
     await page.locator(".market-leader-row.active").getAttribute("data-asset-id") === initialAssetId,
@@ -849,18 +857,84 @@ try {
   }));
   const selectedBeforeSearch = await page.evaluate(() => selectedMarketId);
   assert(await page.locator("#marketAssetSearch").isHidden(), "search should start collapsed");
-  await page.locator("#marketSearchToggle").click();
+  const openedSearch = await page.evaluate(() => {
+    const search = document.querySelector("#marketAssetSearch");
+    const toggle = document.querySelector("#marketSearchToggle");
+    const main = document.querySelector("#marketBoard .market-main");
+    const chart = main?.querySelector(".market-chart svg");
+    toggle.click();
+    return {
+      controlsAttached: search.isConnected && toggle.isConnected,
+      focused: document.activeElement === search && !search.hidden,
+      chartAttached: main?.isConnected && chart?.isConnected
+    };
+  });
+  assert(Object.values(openedSearch).every(Boolean),
+    `opening search replaced the controls or chart: ${JSON.stringify(openedSearch)}`);
   for (const query of ["AAPL", "Apple", "苹果"]) {
-    await page.locator("#marketAssetSearch").fill(query);
-    const searchState = await page.evaluate(() => ({
-      ids: marketNavigationAssets().map(asset => asset.symbol),
-      selected: selectedMarketId,
-      focused: document.activeElement?.id
-    }));
+    const searchState = await page.evaluate(query => {
+      const search = document.querySelector("#marketAssetSearch");
+      const main = document.querySelector("#marketBoard .market-main");
+      const chart = main?.querySelector(".market-chart svg");
+      search.value = query;
+      search.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertText", data: query }));
+      return {
+        ids: marketNavigationAssets().map(asset => asset.symbol),
+        selected: selectedMarketId,
+        focused: document.activeElement === search,
+        chartAttached: main?.isConnected && chart?.isConnected
+      };
+    }, query);
     assert(searchState.ids.includes("AAPL") && searchState.selected === selectedBeforeSearch,
       `search ${query} lost Apple or changed selection: ${JSON.stringify(searchState)}`);
-    assert(searchState.focused === "marketAssetSearch", `search ${query} lost keyboard focus`);
+    assert(searchState.focused && searchState.chartAttached,
+      `search ${query} replaced the focused input or chart: ${JSON.stringify(searchState)}`);
   }
+  const composition = await page.evaluate(() => {
+    const search = document.querySelector("#marketAssetSearch");
+    const selected = selectedMarketId;
+    const resultIds = () => Array.from(document.querySelectorAll(".market-leader-row"), row => row.dataset.assetId);
+    const initialIds = resultIds();
+    const resultsUnchanged = () => JSON.stringify(resultIds()) === JSON.stringify(initialIds);
+
+    search.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true }));
+    search.value = "weiruan";
+    search.dispatchEvent(new InputEvent("input", {
+      bubbles: true,
+      isComposing: true,
+      inputType: "insertCompositionText",
+      data: search.value
+    }));
+    const resultsHeldDuringComposition = initialIds.length > 0 && resultsUnchanged();
+    setMapMenuOpen(true);
+    search.dispatchEvent(new KeyboardEvent("keydown", {
+      bubbles: true,
+      cancelable: true,
+      isComposing: true,
+      key: "Escape"
+    }));
+    const stayedOpenOnEscape = !search.hidden && document.activeElement === search && isMapMenuOpen();
+    setMapMenuOpen(false);
+
+    renderMarketBoard();
+    const survivedRefresh = document.activeElement === search && search.value === "weiruan" && resultsUnchanged();
+
+    const main = document.querySelector("#marketBoard .market-main");
+    const chart = main?.querySelector(".market-chart svg");
+    search.value = "微软";
+    search.dispatchEvent(new CompositionEvent("compositionend", { bubbles: true, data: search.value }));
+    const microsoftId = marketNavigationAssets().find(asset => asset.symbol === "MSFT")?.id;
+    return {
+      resultsHeldDuringComposition,
+      stayedOpenOnEscape,
+      survivedRefresh,
+      attachedAfterCommit: document.activeElement === search && main?.isConnected && chart?.isConnected,
+      committedResults: Boolean(microsoftId && resultIds().includes(microsoftId) && !resultsUnchanged()),
+      heldSelection: selectedMarketId === selected
+    };
+  });
+  assert(Object.values(composition).every(Boolean),
+    `search composition disrupted results, focus or the chart: ${JSON.stringify(composition)}`);
   await page.locator("#marketAssetSearch").fill("no-such-asset-976431");
   assert(await page.locator(".market-leader-row").count() === 0, "empty search still shows unrelated assets");
   assert(await page.locator(".market-search-empty").isVisible(), "empty search has no recovery message");
